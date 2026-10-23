@@ -112,10 +112,11 @@ type windowStatsCache struct {
 	startTime time.Time
 }
 
-// Separate quota windows while keeping at most two cached entries per account.
+// Separate quota windows while keeping at most three cached entries per account.
 type windowStatsCacheKey struct {
 	accountID int64
 	duration  time.Duration
+	sonnet    bool
 }
 
 // antigravityUsageCache 缓存 Antigravity 额度数据
@@ -159,6 +160,8 @@ func NewUsageCache() *UsageCache {
 // user_cost: 用户/API Key 口径费用（actual_cost，受分组倍率影响）
 type WindowStats struct {
 	Requests     int64   `json:"requests"`
+	InputTokens  int64   `json:"input_tokens"`
+	OutputTokens int64   `json:"output_tokens"`
 	Tokens       int64   `json:"tokens"`
 	Cost         float64 `json:"cost"`
 	StandardCost float64 `json:"standard_cost"`
@@ -424,6 +427,9 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 
 	if account.Platform == PlatformGemini {
 		usage, err := s.getGeminiUsage(ctx, account)
+		if err == nil && account.Type == AccountTypeAPIKey {
+			s.applyExplicitAPIKeyWindows(ctx, account, usage, time.Now())
+		}
 		if err == nil {
 			s.tryClearRecoverableAccountError(ctx, account)
 		}
@@ -431,16 +437,30 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 	}
 
 	if account.Platform == PlatformAntigravity {
+		usage, err := s.getAntigravityUsage(ctx, account, forceProbe)
+		if err == nil && account.Type == AccountTypeAPIKey {
+			s.applyExplicitAPIKeyWindows(ctx, account, usage, time.Now())
+		}
 		// Quota responses cannot establish that a refresh credential recovered.
-		return s.getAntigravityUsage(ctx, account, forceProbe)
+		return usage, err
 	}
 
 	if account.Platform == PlatformGrok {
 		usage, err := s.getGrokUsage(ctx, account, forceProbe)
+		if err == nil && account.Type == AccountTypeAPIKey {
+			s.applyExplicitAPIKeyWindows(ctx, account, usage, time.Now())
+		}
 		if err == nil && usage != nil && usage.Error == "" {
 			s.tryClearRecoverableAccountError(ctx, account)
 		}
 		return usage, err
+	}
+
+	if account.Type == AccountTypeAPIKey && hasExplicitAPIKeyWindow(account.Extra) {
+		now := time.Now()
+		usage := &UsageInfo{UpdatedAt: &now}
+		s.applyExplicitAPIKeyWindows(ctx, account, usage, now)
+		return usage, nil
 	}
 
 	// 只有oauth类型账号可以通过API获取usage（有profile scope）
@@ -859,14 +879,14 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 		return usage, nil
 	}
 
-	if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, codexWindowStatsStart(usage.FiveHour, 5*time.Hour, now)); err == nil {
+	if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, codexWindowStatsStart(account.Extra, usage.FiveHour, "5h", 5*time.Hour, now)); err == nil {
 		if usage.FiveHour == nil {
 			usage.FiveHour = &UsageProgress{UtilizationUnknown: true}
 		}
 		usage.FiveHour.WindowStats = windowStatsFromAccountStats(stats)
 	}
 
-	if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, codexWindowStatsStart(usage.SevenDay, 7*24*time.Hour, now)); err == nil {
+	if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, codexWindowStatsStart(account.Extra, usage.SevenDay, "7d", 7*24*time.Hour, now)); err == nil {
 		if usage.SevenDay == nil {
 			usage.SevenDay = &UsageProgress{UtilizationUnknown: true}
 		}
@@ -1509,16 +1529,18 @@ func (s *AccountUsageService) addWindowStats(ctx context.Context, account *Accou
 	for _, window := range []struct {
 		progress *UsageProgress
 		duration time.Duration
+		sonnet   bool
 	}{
-		{usage.FiveHour, 5 * time.Hour},
-		{usage.SevenDay, 7 * 24 * time.Hour},
+		{usage.FiveHour, 5 * time.Hour, false},
+		{usage.SevenDay, 7 * 24 * time.Hour, false},
+		{usage.SevenDaySonnet, 7 * 24 * time.Hour, true},
 	} {
 		if window.progress == nil {
 			continue
 		}
 
 		startTime := account.GetCurrentWindowStartTime()
-		if supportsAnthropicPassiveUsage(account) {
+		if supportsAnthropicPassiveUsage(account) || window.duration != 5*time.Hour {
 			// Only pair local costs with a known, current upstream quota window.
 			// A rolling lookback or expired sample would produce a misleading estimate.
 			if window.progress.ResetsAt == nil || !now.Before(*window.progress.ResetsAt) {
@@ -1528,11 +1550,9 @@ func (s *AccountUsageService) addWindowStats(ctx context.Context, account *Accou
 			if startTime.After(now) {
 				continue
 			}
-		} else if window.duration != 5*time.Hour {
-			continue
 		}
 
-		key := windowStatsCacheKey{accountID: account.ID, duration: window.duration}
+		key := windowStatsCacheKey{accountID: account.ID, duration: window.duration, sonnet: window.sonnet}
 		if cached, ok := s.cache.windowStatsCache.Load(key); ok {
 			if cache, ok := cached.(*windowStatsCache); ok && cache.startTime.Equal(startTime) && now.Sub(cache.timestamp) < windowStatsCacheTTL {
 				window.progress.WindowStats = cache.stats
@@ -1570,6 +1590,8 @@ func (s *AccountUsageService) GetTodayStats(ctx context.Context, accountID int64
 
 	result := &WindowStats{
 		Requests:     stats.Requests,
+		InputTokens:  stats.InputTokens,
+		OutputTokens: stats.OutputTokens,
 		Tokens:       stats.Tokens,
 		Cost:         stats.Cost,
 		StandardCost: stats.StandardCost,
@@ -1610,6 +1632,61 @@ func (s *AccountUsageService) attachTodayUpstreamErrors(ctx context.Context, res
 		}
 		count := counts[accountID]
 		stats.UpstreamErrors = &count
+	}
+}
+
+const (
+	APIKeyFiveHourResetAtExtraKey = "apikey_5h_reset_at"
+	APIKeySevenDayResetAtExtraKey = "apikey_7d_reset_at"
+)
+
+func hasExplicitAPIKeyWindow(extra map[string]any) bool {
+	for _, key := range []string{APIKeyFiveHourResetAtExtraKey, APIKeySevenDayResetAtExtraKey} {
+		if value, ok := extra[key]; ok && value != nil && strings.TrimSpace(fmt.Sprint(value)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func explicitAPIKeyProgress(extra map[string]any, key string, duration time.Duration, now time.Time) (*UsageProgress, time.Time) {
+	raw, ok := extra[key]
+	if !ok || raw == nil {
+		return nil, time.Time{}
+	}
+	resetAt, err := time.Parse(time.RFC3339, strings.TrimSpace(fmt.Sprint(raw)))
+	if err != nil || !now.Before(resetAt) {
+		return nil, time.Time{}
+	}
+	remaining := int(resetAt.Sub(now).Seconds())
+	return &UsageProgress{ResetsAt: &resetAt, RemainingSeconds: remaining}, resetAt.Add(-duration)
+}
+
+func (s *AccountUsageService) applyExplicitAPIKeyWindows(ctx context.Context, account *Account, usage *UsageInfo, now time.Time) {
+	if account == nil || account.Type != AccountTypeAPIKey || usage == nil {
+		return
+	}
+	windows := []struct {
+		key      string
+		duration time.Duration
+		target   **UsageProgress
+	}{
+		{APIKeyFiveHourResetAtExtraKey, 5 * time.Hour, &usage.FiveHour},
+		{APIKeySevenDayResetAtExtraKey, 7 * 24 * time.Hour, &usage.SevenDay},
+	}
+	for _, window := range windows {
+		if raw, explicitlySet := account.Extra[window.key]; !explicitlySet || raw == nil {
+			continue
+		}
+		progress, start := explicitAPIKeyProgress(account.Extra, window.key, window.duration, now)
+		*window.target = progress
+		if progress == nil || s.usageLogRepo == nil {
+			continue
+		}
+		stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, start)
+		if err == nil {
+			progress.WindowStats = windowStatsFromAccountStats(stats)
+		}
 	}
 }
 
@@ -1690,6 +1767,8 @@ func windowStatsFromAccountStats(stats *usagestats.AccountStats) *WindowStats {
 	}
 	return &WindowStats{
 		Requests:     stats.Requests,
+		InputTokens:  stats.InputTokens,
+		OutputTokens: stats.OutputTokens,
 		Tokens:       stats.Tokens,
 		Cost:         stats.Cost,
 		StandardCost: stats.StandardCost,
@@ -1761,11 +1840,23 @@ func buildCodexUsageProgressFromExtra(extra map[string]any, window string, now t
 	return progress
 }
 
-func codexWindowStatsStart(progress *UsageProgress, fallbackWindow time.Duration, now time.Time) time.Time {
-	if progress != nil && progress.ResetsAt != nil && now.Before(*progress.ResetsAt) {
-		return progress.ResetsAt.Add(-fallbackWindow)
+func codexWindowStatsStart(extra map[string]any, progress *UsageProgress, window string, fallbackWindow time.Duration, now time.Time) time.Time {
+	if progress == nil || progress.ResetsAt == nil || !now.Before(*progress.ResetsAt) {
+		return now.Add(-fallbackWindow)
 	}
-	return now.Add(-fallbackWindow)
+
+	windowMinutes := 0
+	switch window {
+	case "5h":
+		windowMinutes = parseExtraInt(extra["codex_5h_window_minutes"])
+	case "7d":
+		windowMinutes = parseExtraInt(extra["codex_7d_window_minutes"])
+	}
+	if windowMinutes > 0 {
+		return progress.ResetsAt.Add(-time.Duration(windowMinutes) * time.Minute)
+	}
+
+	return progress.ResetsAt.Add(-fallbackWindow)
 }
 
 func (s *AccountUsageService) GetAccountUsageStats(ctx context.Context, accountID int64, startTime, endTime time.Time) (*usagestats.AccountUsageStatsResponse, error) {
