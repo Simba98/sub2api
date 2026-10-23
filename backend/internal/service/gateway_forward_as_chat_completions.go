@@ -84,6 +84,10 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	// 3. Force upstream streaming
 	anthropicReq.Stream = true
 	reqStream := true
+	if account.IsAnthropicOAuthOrSetupToken() && apicompat.AnthropicRequestHasFileUpload(anthropicReq) {
+		writeGatewayCCError(c, http.StatusBadRequest, "invalid_request_error", apicompat.FileUploadUnsupportedErrorMessage)
+		return nil, fmt.Errorf("file upload is not supported")
+	}
 
 	// 4. Enable top-level automatic prompt caching for Claude API-key upstreams
 	applyChatCompletionsAnthropicAutoCache(account, mappedModel, body, anthropicReq)
