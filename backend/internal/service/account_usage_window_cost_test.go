@@ -71,10 +71,14 @@ func TestAccountUsageService_ClaudeWindowCostsMissingOrExpired(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			repo := &windowCostRepo{}
 			svc := &AccountUsageService{usageLogRepo: repo, cache: NewUsageCache()}
-			usage := &UsageInfo{SevenDay: &UsageProgress{ResetsAt: reset}}
+			usage := &UsageInfo{
+				SevenDay:       &UsageProgress{ResetsAt: reset},
+				SevenDaySonnet: &UsageProgress{ResetsAt: reset},
+			}
 			svc.addWindowStats(t.Context(), &Account{ID: 8511, Platform: PlatformAnthropic, Type: AccountTypeSetupToken}, usage)
 			require.Empty(t, repo.starts)
 			require.Nil(t, usage.SevenDay.WindowStats)
+			require.Nil(t, usage.SevenDaySonnet.WindowStats)
 		})
 	}
 }
@@ -93,6 +97,36 @@ func TestAccountUsageService_ClaudeWindowCostsIndependentFailure(t *testing.T) {
 	svc.addWindowStats(t.Context(), &Account{ID: 8512, Platform: PlatformAnthropic, Type: AccountTypeOAuth}, usage)
 	require.Nil(t, usage.FiveHour.WindowStats)
 	require.NotNil(t, usage.SevenDay.WindowStats)
-	require.Nil(t, usage.SevenDaySonnet.WindowStats)
+	require.NotNil(t, usage.SevenDaySonnet.WindowStats)
 	require.Nil(t, usage.SevenDayFable.WindowStats)
+}
+
+func TestAccountUsageService_SonnetWindowCacheRemainsBoundedAndSeparate(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	fiveReset, weeklyReset := now.Add(time.Hour), now.Add(48*time.Hour)
+	repo := &windowCostRepo{}
+	svc := &AccountUsageService{usageLogRepo: repo, cache: NewUsageCache()}
+	account := &Account{ID: 8513, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+	usage := &UsageInfo{
+		FiveHour:       &UsageProgress{ResetsAt: &fiveReset},
+		SevenDay:       &UsageProgress{ResetsAt: &weeklyReset},
+		SevenDaySonnet: &UsageProgress{ResetsAt: &weeklyReset},
+	}
+	svc.addWindowStats(t.Context(), account, usage)
+	svc.addWindowStats(t.Context(), account, usage)
+	require.Len(t, repo.starts, 3)
+	require.Equal(t, 1.0, usage.FiveHour.WindowStats.Cost)
+	require.Equal(t, 2.0, usage.SevenDay.WindowStats.Cost)
+	require.Equal(t, 3.0, usage.SevenDaySonnet.WindowStats.Cost)
+
+	nextReset := weeklyReset.Add(time.Hour)
+	usage.SevenDaySonnet.ResetsAt = &nextReset
+	svc.addWindowStats(t.Context(), account, usage)
+	require.Len(t, repo.starts, 4)
+	require.True(t, nextReset.Add(-7*24*time.Hour).Equal(repo.starts[3]))
+	require.Equal(t, 2.0, usage.SevenDay.WindowStats.Cost)
+	require.Equal(t, 4.0, usage.SevenDaySonnet.WindowStats.Cost)
+	entries := 0
+	svc.cache.windowStatsCache.Range(func(_, _ any) bool { entries++; return true })
+	require.Equal(t, 3, entries)
 }
