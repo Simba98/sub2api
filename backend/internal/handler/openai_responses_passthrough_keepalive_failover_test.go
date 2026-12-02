@@ -111,7 +111,7 @@ func newOpenAIPassthroughKeepaliveContext(t *testing.T) (*gin.Context, *httptest
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
-	body := []byte(`{"model":"gpt-5.1","stream":true,"input":"hello"}`)
+	body := []byte(`{"model":"gpt-5.1","instructions":"You are a helpful assistant.","stream":true,"input":"hello"}`)
 	c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	groupID := int64(3135)
