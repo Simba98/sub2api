@@ -158,14 +158,32 @@ class ReleaseMatrixTest(unittest.TestCase):
     def test_fork_release_versions_are_preserved(self):
         for version in ('0.2.8', '0.2.8.1', '0.2.7.2', '0.2.8-rc.1'):
             with self.subTest(version=version):
+                release.VERSION_FILE.write_text(version + '\n')
                 with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs'}), patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
-                    release.plan(argparse.Namespace(ref='v' + version, dry_run=False, simple=False))
+                    release.plan(argparse.Namespace(ref='v' + version, dry_run=False, simple=False, allow_version_mismatch=False))
                 self.assertEqual(release.VERSION_FILE.read_text(), version + '\n')
                 output = dict(line.split('=', 1) for line in Path('outputs').read_text().splitlines())
                 self.assertEqual(output['version'], version)
                 self.assertEqual(output['tag'], 'v' + version)
                 self.assertEqual(release.archive_name(version, {'goos': 'linux', 'goarch': 'amd64'}),
                                  f'sub2api_{version}_linux_amd64.tar.gz')
+
+    def test_fork_tag_accepts_only_its_matching_upstream_base(self):
+        for committed, accepted in (('9.8.7', True), ('9.8.6', False), ('9.8.7.1', False)):
+            with self.subTest(committed=committed):
+                release.VERSION_FILE.write_text(committed + '\n')
+                args = argparse.Namespace(ref='v9.8.7.2', dry_run=False, simple=False, allow_version_mismatch=False)
+                with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs'}), patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
+                    if not accepted:
+                        with self.assertRaisesRegex(ValueError, "expected '9.8.7.2'"):
+                            release.plan(args)
+                        self.assertEqual(release.VERSION_FILE.read_text(), committed + '\n')
+                        continue
+                    release.plan(args)
+                output = dict(line.split('=', 1) for line in Path('outputs').read_text().splitlines())
+                self.assertEqual(output['tag'], 'v9.8.7.2')
+                self.assertEqual(output['version'], '9.8.7.2')
+                self.assertEqual(release.VERSION_FILE.read_text(), '9.8.7.2\n')
 
     def test_invalid_fork_versions_are_rejected(self):
         for version in ('0.2', '0.2.8.', '0.2.8.x', '0.2.8.1.2', '../0.2.8.1'):
