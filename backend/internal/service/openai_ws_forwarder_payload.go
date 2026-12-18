@@ -208,6 +208,12 @@ func (s *OpenAIGatewayService) buildOpenAIWSCreatePayload(reqBody map[string]any
 	}
 
 	delete(payload, "background")
+	if account != nil && account.IsOpenAI() && account.Type == AccountTypeOAuth {
+		cleaned, _ := withoutOpenAIPromptCacheBreakpoints(payload)
+		if normalized, ok := cleaned.(map[string]any); ok {
+			payload = normalized
+		}
+	}
 	if _, exists := payload["stream"]; !exists {
 		payload["stream"] = true
 	}
