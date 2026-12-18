@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -1851,6 +1853,67 @@ func stripOpenAIInputFieldsAndContentBreakpoints(body []byte, itemKeys ...string
 	return out, true, nil
 }
 
+const openAIPromptCacheBreakpoint = "prompt_cache_breakpoint"
+
+func withoutOpenAIPromptCacheBreakpoints(value any) (any, bool) {
+	switch node := value.(type) {
+	case map[string]any:
+		var cleaned map[string]any
+		for key, child := range node {
+			if key == openAIPromptCacheBreakpoint {
+				if cleaned == nil {
+					cleaned = maps.Clone(node)
+				}
+				delete(cleaned, key)
+			} else if next, changed := withoutOpenAIPromptCacheBreakpoints(child); changed {
+				if cleaned == nil {
+					cleaned = maps.Clone(node)
+				}
+				cleaned[key] = next
+			}
+		}
+		if cleaned != nil {
+			return cleaned, true
+		}
+	case []any:
+		var cleaned []any
+		for index, child := range node {
+			if next, changed := withoutOpenAIPromptCacheBreakpoints(child); changed {
+				if cleaned == nil {
+					cleaned = slices.Clone(node)
+				}
+				cleaned[index] = next
+			}
+		}
+		if cleaned != nil {
+			return cleaned, true
+		}
+	}
+	return value, false
+}
+
+func stripOpenAIOAuthCacheBreakpoints(body []byte, account *Account) ([]byte, bool, error) {
+	if account == nil || !account.IsOpenAI() || account.Type != AccountTypeOAuth ||
+		(!bytes.Contains(body, []byte(openAIPromptCacheBreakpoint)) && !bytes.Contains(body, []byte(`\u`))) {
+		return body, false, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	var payload any
+	if err := decoder.Decode(&payload); err != nil {
+		return body, false, fmt.Errorf("decode OpenAI OAuth request: %w", err)
+	}
+	cleaned, changed := withoutOpenAIPromptCacheBreakpoints(payload)
+	if !changed {
+		return body, false, nil
+	}
+	normalized, err := json.Marshal(cleaned)
+	if err != nil {
+		return body, false, fmt.Errorf("encode OpenAI OAuth request: %w", err)
+	}
+	return normalized, true, nil
+}
+
 func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bool {
 	if reqBody == nil {
 		return false
@@ -2160,6 +2223,12 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 		changed = true
 	}
 	if account != nil && account.IsOpenAI() && account.IsOAuth() {
+		cleaned, stripped, stripErr := stripOpenAIOAuthCacheBreakpoints(normalized, account)
+		if stripErr != nil {
+			return body, false, stripErr
+		}
+		normalized = cleaned
+		changed = changed || stripped
 		if reasoningBody, reasoningChanged, err := normalizeOpenAIResponsesReasoningMode(normalized, account.GetMappedModel(gjson.GetBytes(normalized, "model").String())); err != nil {
 			return body, false, err
 		} else if reasoningChanged {
