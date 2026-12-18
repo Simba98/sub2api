@@ -11,6 +11,44 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestOAuthRecursivePromptCacheBreakpoint(t *testing.T) {
+	body := []byte(`{"prompt_cache_breakpoint":null,"prompt_cache_key":"keep","input":[{"prompt_cache_breakpoint":true,"content":[{"text":"prompt_cache_breakpoint","prompt_cache_breakpoint":{"type":"explicit"}}]},{"extra":[[{"prompt_cache_breakpoint":false}]]}]}`)
+	const want = `{"prompt_cache_key":"keep","input":[{"content":[{"text":"prompt_cache_breakpoint"}]},{"extra":[[{}]]}]}`
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	out, changed, err := stripOpenAIOAuthCacheBreakpoints(body, account)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.JSONEq(t, want, string(out))
+	again, changed, err := stripOpenAIOAuthCacheBreakpoints(out, account)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, out, again)
+	ws, _, err := normalizeOpenAIResponsesWebSocketCompatibilityBody(body, account, false)
+	require.NoError(t, err)
+	require.JSONEq(t, want, string(ws))
+	var original map[string]any
+	require.NoError(t, json.Unmarshal(body, &original))
+	service := &OpenAIGatewayService{}
+	payload := service.buildOpenAIWSCreatePayload(original, account)
+	require.NotContains(t, payload, "prompt_cache_breakpoint")
+	var expected map[string]any
+	require.NoError(t, json.Unmarshal([]byte(want), &expected))
+	require.Equal(t, expected["input"], payload["input"])
+	encoded, err := json.Marshal(original)
+	require.NoError(t, err)
+	require.JSONEq(t, string(body), string(encoded))
+	for _, other := range []*Account{
+		{Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		{Platform: PlatformOpenAI, Type: AccountTypeSetupToken},
+		{Platform: PlatformAnthropic, Type: AccountTypeOAuth},
+	} {
+		unchanged, stripped, err := stripOpenAIOAuthCacheBreakpoints(body, other)
+		require.NoError(t, err)
+		require.False(t, stripped)
+		require.Equal(t, body, unchanged)
+	}
+}
+
 func oauthInputMetadataHistory(items, textBytes, metadataEvery int) []byte {
 	var body strings.Builder
 	_, _ = body.WriteString(`{"model":"gpt-5.5","opaque":9007199254740993,"input":[`)
