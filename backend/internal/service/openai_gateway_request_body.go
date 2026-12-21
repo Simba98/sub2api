@@ -1808,6 +1808,28 @@ func stripOpenAIInputFieldsAndContentBreakpoints(body []byte, itemKeys ...string
 
 const openAIPromptCacheBreakpoint = "prompt_cache_breakpoint"
 
+// Only input history (including its legacy prompt alias) carries nested cache
+// hints. Other envelope fields can contain user-defined keys, e.g. tool schemas.
+func withoutOpenAIRequestCacheBreakpoints(body map[string]any) (map[string]any, bool) {
+	var cleaned map[string]any
+	if _, ok := body[openAIPromptCacheBreakpoint]; ok {
+		cleaned = maps.Clone(body)
+		delete(cleaned, openAIPromptCacheBreakpoint)
+	}
+	for _, key := range []string{"input", "prompt"} {
+		if next, changed := withoutOpenAIPromptCacheBreakpoints(body[key]); changed {
+			if cleaned == nil {
+				cleaned = maps.Clone(body)
+			}
+			cleaned[key] = next
+		}
+	}
+	if cleaned != nil {
+		return cleaned, true
+	}
+	return body, false
+}
+
 func withoutOpenAIPromptCacheBreakpoints(value any) (any, bool) {
 	switch node := value.(type) {
 	case map[string]any:
@@ -1856,7 +1878,11 @@ func stripOpenAIOAuthCacheBreakpoints(body []byte, account *Account) ([]byte, bo
 	if err := decoder.Decode(&payload); err != nil {
 		return body, false, fmt.Errorf("decode OpenAI OAuth request: %w", err)
 	}
-	cleaned, changed := withoutOpenAIPromptCacheBreakpoints(payload)
+	request, ok := payload.(map[string]any)
+	if !ok {
+		return body, false, nil
+	}
+	cleaned, changed := withoutOpenAIRequestCacheBreakpoints(request)
 	if !changed {
 		return body, false, nil
 	}

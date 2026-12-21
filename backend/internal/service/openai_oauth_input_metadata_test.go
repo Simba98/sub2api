@@ -34,6 +34,13 @@ func TestOAuthRecursivePromptCacheBreakpoint(t *testing.T) {
 	var expected map[string]any
 	require.NoError(t, json.Unmarshal([]byte(want), &expected))
 	require.Equal(t, expected["input"], payload["input"])
+	schema := map[string]any{"properties": map[string]any{"prompt_cache_breakpoint": map[string]any{"type": "string"}}}
+	original["tools"] = []any{map[string]any{"parameters": schema}}
+	withSchema := service.buildOpenAIWSCreatePayload(original, account)
+	encodedSchema, err := json.Marshal(withSchema)
+	require.NoError(t, err)
+	require.Equal(t, "string", gjson.GetBytes(encodedSchema, "tools.0.parameters.properties.prompt_cache_breakpoint.type").String())
+	delete(original, "tools")
 	encoded, err := json.Marshal(original)
 	require.NoError(t, err)
 	require.JSONEq(t, string(body), string(encoded))
