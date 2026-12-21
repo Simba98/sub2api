@@ -801,6 +801,9 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	if isClaudeSafeguardForAccount(account, statusCode, responseBody) {
 		return false
 	}
+	if isMagpieFactoryLimit(account, statusCode, responseBody) {
+		return true
+	}
 	if isOpenAIContextWindowError("", responseBody) {
 		return false
 	}
