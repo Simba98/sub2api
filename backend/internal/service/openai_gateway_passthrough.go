@@ -189,7 +189,6 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				return nil, fmt.Errorf("normalize GPT-6 passthrough model: %w", setErr)
 			}
 			body = nextBody
-			upstreamPassthroughModel = "gpt-6-astra"
 		}
 
 		normalizedBody, normalized, err := normalizeOpenAIPassthroughOAuthBody(body, isOpenAIResponsesCompactPath(c))
