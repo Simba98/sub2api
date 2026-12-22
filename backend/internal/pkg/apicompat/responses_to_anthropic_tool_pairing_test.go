@@ -188,7 +188,7 @@ func TestResponsesToAnthropicPreservesImageURLs(t *testing.T) {
 	for _, invalid := range []string{"", "file:///tmp/file", "/local.png", "https://", "not an image", "data:image/png,broken"} {
 		require.Nil(t, responsesImageSource(invalid))
 	}
-	require.Nil(t, dataURIToAnthropicFileSource("https://example.test/document.pdf"))
+	require.Nil(t, responsesFileToAnthropicBlock(ResponsesContentPart{FileData: "https://example.test/document.pdf"}))
 }
 
 func TestResponsesToAnthropic_FunctionOutputContentArray(t *testing.T) {
