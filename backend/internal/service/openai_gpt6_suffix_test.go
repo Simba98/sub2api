@@ -30,6 +30,9 @@ func TestGPT6ReasoningSuffixForward(t *testing.T) {
 						require.Equal(t, effort, gjson.GetBytes(s.upstream.lastBody, "reasoning.effort").String())
 						require.Equal(t, "pro", gjson.GetBytes(s.upstream.lastBody, "reasoning.mode").String())
 						require.Equal(t, base+"-"+effort, result.Model)
+						if passthrough {
+							require.Equal(t, "gpt-6-astra", result.UpstreamModel)
+						}
 						require.NotNil(t, result.ReasoningEffort)
 						require.Equal(t, effort, *result.ReasoningEffort)
 					})
