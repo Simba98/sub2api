@@ -1417,7 +1417,7 @@ func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, accoun
 	s.notifyAccountSchedulingBlocked(account, resetAt, "429_fallback")
 	// 兜底时长只是猜测，不得缩短并发请求已写入的明确重置时间。
 	setRateLimited := s.accountRepo.SetRateLimited
-	if extender, ok := s.accountRepo.(ollamaCloudUsageRateLimitExtender); ok {
+	if extender, ok := s.accountRepo.(accountRateLimitExtender); ok {
 		setRateLimited = extender.SetRateLimitedIfLater
 	}
 	if err := setRateLimited(ctx, account.ID, resetAt); err != nil {
