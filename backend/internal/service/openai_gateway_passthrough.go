@@ -2462,6 +2462,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	usage := &OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
 	streamDoneItems := newResponsesStreamOutputItems()
+	var firstDataSeen, lastOutputWasDone bool
 	var firstTokenMs *int
 	responseID := ""
 	ttftMode := s.openAITTFTMode(ctx)
@@ -2661,17 +2662,10 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				}
 			}
 			eventType := effectiveOpenAISSEEventType(dataBytes, rawEventType)
-			// Terminal-only consumers (including Copilot) need the completed tool
-			// items even when the upstream omits them from response.output.
-			outputPayload := []byte(openAICompatPayloadWithEventType(string(dataBytes), eventType))
-			streamDoneItems.Observe(outputPayload)
-			if streamDoneItems.HasItems() {
-				if normalizedData, normalized := normalizeResponsesStreamingTerminalOutput(outputPayload, nil, streamDoneItems, nil); normalized {
-					dataBytes = normalizedData
-					trimmedData = strings.TrimSpace(string(normalizedData))
-					line = "data: " + string(normalizedData)
-				}
-			}
+			// Do not interpret an interior data: line of a split JSON event as a
+			// standalone item, even when the event: header supplies its type.
+			firstData := !firstDataSeen
+			firstDataSeen = true
 			createdAtTracker.Observe(dataBytes, eventType)
 			if codexFailureTerminal && sawBareError && !sawResponseFailed && eventType != "response.failed" {
 				suppressCurrentEvent = true
@@ -2830,14 +2824,39 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				firstTokenMs = &ms
 			}
 			s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
-			streamDoneItems.Observe(dataBytes)
-			if output := gjson.GetBytes(dataBytes, "response.output"); output.IsArray() && len(output.Array()) == 0 && gjson.ValidBytes(dataBytes) {
-				if filledData, filled := normalizeResponsesStreamingTerminalOutput(dataBytes, nil, streamDoneItems, nil); filled {
-					line = "data: " + string(filledData)
+			if firstData {
+				switch eventType {
+				case "response.output_item.done":
+					lastOutputWasDone = gjson.ValidBytes(dataBytes) && gjson.GetBytes(dataBytes, "item").IsObject()
+					if lastOutputWasDone {
+						streamDoneItems.Observe([]byte(openAICompatPayloadWithEventType(string(dataBytes), eventType)))
+					}
+				case "response.completed", "response.done", "response.incomplete", "response.cancelled", "response.canceled":
+					output := gjson.GetBytes(dataBytes, "response.output")
+					// An explicit empty array requests reconstruction. For null or
+					// omitted output, don't substitute stale items for newer progress.
+					omitted := output.Type == gjson.Null && lastOutputWasDone && !gjson.GetBytes(dataBytes, "output").Exists()
+					fill := omitted
+					if output.IsArray() {
+						n := len(output.Array())
+						fill = n == 0 || (lastOutputWasDone && n < streamDoneItems.Count() && streamDoneItems.isDistinctSubset(output))
+					}
+					if fill && streamDoneItems.HasItems() && gjson.ValidBytes(dataBytes) && gjson.GetBytes(dataBytes, "response").IsObject() {
+						if items, ok := streamDoneItems.BuildOutput(); ok {
+							if filled, err := sjson.SetRawBytes(dataBytes, "response.output", items); err == nil {
+								line = "data: " + string(filled)
+							}
+						}
+					}
+				default:
+					if eventType == "response.in_progress" || responsesStreamEventMayContributeToOutput(eventType) {
+						lastOutputWasDone = false
+					}
 				}
 			}
 		}
 		if line == "" {
+			firstDataSeen = false
 			pendingSSEEventType = ""
 			if suppressCurrentEvent {
 				suppressCurrentEvent = false

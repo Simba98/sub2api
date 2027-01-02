@@ -2593,6 +2593,27 @@ func (r *responsesStreamOutputItems) Count() int {
 	return len(r.items)
 }
 
+// isDistinctSubset checks that replacing a short terminal array cannot
+// discard a newer item or duplicate an item reported on two indexes.
+func (r *responsesStreamOutputItems) isDistinctSubset(output gjson.Result) bool {
+	seen := make(map[string]string, len(r.items))
+	for _, item := range r.items {
+		id := gjson.GetBytes(item, "id").String()
+		if _, dup := seen[id]; id == "" || dup {
+			return false
+		}
+		seen[id] = string(item)
+	}
+	for _, item := range output.Array() {
+		id := item.Get("id").String()
+		if seen[id] != item.Raw {
+			return false
+		}
+		delete(seen, id)
+	}
+	return true
+}
+
 // BuildOutput returns the remembered items ordered by output_index.
 func (r *responsesStreamOutputItems) BuildOutput() ([]byte, bool) {
 	if !r.HasItems() {

@@ -64,6 +64,16 @@ func TestOpenAIStreamingPassthroughFillsTerminalOutput(t *testing.T) {
 	}{
 		{"response.completed", passthroughStream(reasoning, message, empty), passthroughStream(reasoning, message, filled)},
 		{
+			"type only on the event line",
+			"event: response.output_item.done\n" + passthroughStream(`{"output_index":0,"item":`+passthroughMessageItem+`}`) + "event: response.completed\n" + passthroughStream(`{"response":{"id":"resp_1","output":[]}}`),
+			"event: response.output_item.done\n" + passthroughStream(`{"output_index":0,"item":`+passthroughMessageItem+`}`) + "event: response.completed\n" + passthroughStream(`{"response":{"id":"resp_1","output":[`+passthroughMessageItem+`]}}`),
+		},
+		{
+			"completed item with omitted output",
+			passthroughStream(message, passthroughTerminal("response.completed", "")),
+			passthroughStream(message, `{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":10,"output_tokens":1},"output":[`+passthroughMessageItem+`]}}`),
+		},
+		{
 			"response.done",
 			passthroughStream(reasoning, message, passthroughTerminal("response.done", `"output":[],`)),
 			passthroughStream(reasoning, message, passthroughTerminal("response.done", both)),
@@ -72,6 +82,11 @@ func TestOpenAIStreamingPassthroughFillsTerminalOutput(t *testing.T) {
 			"response.incomplete",
 			passthroughStream(message, `{"type":"response.incomplete","response":{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}}`),
 			passthroughStream(message, `{"type":"response.incomplete","response":{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[`+passthroughMessageItem+`]}}`),
+		},
+		{
+			"strict subset of completed items",
+			passthroughStream(reasoning, message, passthroughTerminal("response.completed", `"output":[`+passthroughMessageItem+`],`)),
+			passthroughStream(reasoning, message, filled),
 		},
 		{
 			"items out of order with a gap",
@@ -124,7 +139,6 @@ func TestOpenAIStreamingPassthroughLeavesTerminalAlone(t *testing.T) {
 		{"split JSON with an event line", passthroughStream(message) + "event: response.completed\n" + passthroughStream("{\"response\":{\"id\":\"resp_1\",\"output\":[]\ndata: }}")},
 		{"split JSON holding an empty output on its own line", passthroughStream(message) + "event: response.completed\n" + passthroughStream("{\"type\":\"response.completed\",\"extra\":[\ndata: {\"response\":{\"output\":[]}}\ndata: ],\"response\":{\"id\":\"resp_1\",\"output\":[]}}")},
 		{"split JSON holding an item on its own line", "event: response.output_item.done\n" + passthroughStream("{\"type\":\"response.output_item.done\",\"extra\":[\ndata: {\"output_index\":0,\"item\":{\"id\":\"inner\",\"type\":\"message\"}}\ndata: ],\"output_index\":0,\"item\":"+passthroughMessageItem+"}", passthroughTerminal("response.completed", `"output":[],`))},
-		{"type only on the event line", "event: response.output_item.done\n" + passthroughStream(`{"output_index":0,"item":`+passthroughMessageItem+`}`) + "event: response.completed\n" + passthroughStream(`{"response":{"id":"resp_1","output":[]}}`)},
 		{"no completed item", passthroughStream(delta, passthroughTerminal("response.completed", `"output":[],`))},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
